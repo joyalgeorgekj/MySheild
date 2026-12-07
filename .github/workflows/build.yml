@@ -1,0 +1,83 @@
+name: Build NetGuard Pro
+
+on:
+  schedule:
+    - cron: '0 3 * * *' # Checks daily at 3 AM UTC
+  workflow_dispatch:     # Lets you click a button to run it manually
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for new NetGuard version
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          UPSTREAM_TAG=$(gh api repos/M66B/NetGuard/releases/latest --jq '.tag_name')
+          MY_TAG=$(gh api repos/${{ github.repository }}/releases/latest --jq '.tag_name' 2>/dev/null || echo "none")
+          echo "tag=$UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
+          if [ "$UPSTREAM_TAG" != "$MY_TAG" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download NetGuard source code
+        if: steps.check.outputs.should_build == 'true'
+        run: git clone --depth 1 --branch "${{ steps.check.outputs.tag }}" https://github.com/M66B/NetGuard.git src
+
+      - name: Set up Java
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Unlock Pro and remove old signing config
+        if: steps.check.outputs.should_build == 'true'
+        working-directory: src
+        run: |
+          sed -i -e '/keystore/d' -e '/signingConfigs/d' app/build.gradle
+          python3 -c '
+          import re, pathlib
+          p = pathlib.Path("app/src/main/java/eu/faircode/netguard/IAB.java")
+          code = p.read_text()
+          patched = re.sub(
+              r"(public\s+static\s+boolean\s+isPurchased\s*\([^)]*\)\s*\{)",
+              r"\1\n        return true;",
+              code
+          )
+          assert patched != code, "Could not find isPurchased"
+          p.write_text(patched)
+          '
+
+      - name: Build APK
+        if: steps.check.outputs.should_build == 'true'
+        working-directory: src
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: Sign APK
+        if: steps.check.outputs.should_build == 'true'
+        id: sign_app
+        uses: r0adkll/sign-android-release@v1
+        with:
+          releaseDirectory: src/app/build/outputs/apk/release
+          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
+          alias: ${{ secrets.ALIAS }}
+          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
+          keyPassword: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Publish APK to Releases
+        if: steps.check.outputs.should_build == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.check.outputs.tag }}
+          name: NetGuard ${{ steps.check.outputs.tag }}
+          files: ${{ steps.sign_app.outputs.signedReleaseFile }}
