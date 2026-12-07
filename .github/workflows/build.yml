@@ -42,18 +42,41 @@ jobs:
         if: steps.check.outputs.should_build == 'true'
         working-directory: src
         run: |
-          sed -i -e '/keystore/d' -e '/signingConfigs/d' app/build.gradle
           python3 -c '
           import re, pathlib
-          p = pathlib.Path("app/src/main/java/eu/faircode/netguard/IAB.java")
-          code = p.read_text()
+
+          # 1. Cleanly remove the entire signingConfigs { ... } block
+          gradle = pathlib.Path("app/build.gradle")
+          text = gradle.read_text()
+
+          m = re.search(r"signingConfigs\s*\{", text)
+          if m:
+              depth = 0
+              end = m.start()
+              for i in range(m.end() - 1, len(text)):
+                  if text[i] == "{":
+                      depth += 1
+                  elif text[i] == "}":
+                      depth -= 1
+                      if depth == 0:
+                          end = i + 1
+                          break
+              text = text[:m.start()] + text[end:]
+
+          # Remove any signingConfig assignment inside buildTypes
+          text = re.sub(r"^\s*signingConfig\b.*$", "", text, flags=re.MULTILINE)
+          gradle.write_text(text)
+
+          # 2. Patch IAB.isPurchased(...) to always return true
+          iab = pathlib.Path("app/src/main/java/eu/faircode/netguard/IAB.java")
+          code = iab.read_text()
           patched = re.sub(
               r"(public\s+static\s+boolean\s+isPurchased\s*\([^)]*\)\s*\{)",
               r"\1\n        return true;",
               code
           )
-          assert patched != code, "Could not find isPurchased"
-          p.write_text(patched)
+          assert patched != code, "Could not find isPurchased in IAB.java"
+          iab.write_text(patched)
           '
 
       - name: Build APK
