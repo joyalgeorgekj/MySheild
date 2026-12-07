@@ -73,7 +73,7 @@ jobs:
                 code = iab.read_text()
                 patched = re.sub(
                     r"(public\s+static\s+boolean\s+isPurchased\s*\([^)]*\)\s*\{)",
-                    r"\1\n        return true;",
+                    r"\1\n        if (true) return true;",
                     code
                 )
                 assert patched != code, "Could not find isPurchased in IAB.java"
